@@ -3,6 +3,7 @@ import 'package:flutter/services.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import '../services/audio_service.dart';
+import '../widgets/framed_avatar.dart';
 import '../services/user_service.dart';
 
 class FriendsScreen extends StatefulWidget {
@@ -312,23 +313,7 @@ class _FriendsScreenState extends State<FriendsScreen> {
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
-              Stack(
-                alignment: Alignment.center,
-                children: [
-                  CircleAvatar(
-                    radius: 40,
-                    backgroundColor: const Color(0xFF131127),
-                    backgroundImage: AssetImage('assets/avatars/$avatar.png'),
-                  ),
-                  if (border != 'none')
-                    Image.asset(
-                      'assets/borders/$border.png',
-                      width: 104,
-                      height: 104,
-                      fit: BoxFit.contain,
-                    ),
-                ],
-              ),
+              FramedAvatar(avatar: avatar, border: border, size: 110),
               const SizedBox(height: 16),
               Text(username, style: const TextStyle(color: Colors.white, fontSize: 22, fontWeight: FontWeight.bold)),
               const SizedBox(height: 4),
@@ -519,22 +504,11 @@ class _FriendsScreenState extends State<FriendsScreen> {
                       Stack(
                         alignment: Alignment.bottomRight,
                         children: [
-                          Stack(
-                            alignment: Alignment.center,
-                            children: [
-                              CircleAvatar(
-                                radius: 20,
-                                backgroundColor: const Color(0xFF00CEC9).withOpacity(0.2),
-                                backgroundImage: AssetImage('assets/avatars/${friend['avatar'] ?? 'boy'}.png'),
-                              ),
-                              if (border != 'none')
-                                Image.asset(
-                                  'assets/borders/$border.png',
-                                  width: 50,
-                                  height: 50,
-                                  fit: BoxFit.contain,
-                                ),
-                            ],
+                          FramedAvatar(
+                            avatar: (friend['avatar'] ?? 'boy').toString(),
+                            border: border,
+                            size: 52,
+                            backgroundColor: const Color(0xFF00CEC9).withOpacity(0.2),
                           ),
                           Container(
                             width: 12,

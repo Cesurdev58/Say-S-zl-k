@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:firebase_auth/firebase_auth.dart';
+import '../widgets/framed_avatar.dart';
 import '../models/user_profile.dart';
 
 class StatisticsScreen extends StatelessWidget {
@@ -34,24 +35,7 @@ class StatisticsScreen extends StatelessWidget {
         child: Column(
           children: [
             // --- KULLANICI KARTI (AVATAR & ÇERÇEVE) ---
-            Stack(
-              alignment: Alignment.center,
-              children: [
-                // Z-Index çözüldü (Çerçeve altta, Avatar üstte)
-                if (profile.selectedBorder != 'none')
-                  Image.asset(
-                    'assets/borders/${profile.selectedBorder}.png',
-                    width: 115, 
-                    height: 115,
-                    fit: BoxFit.contain,
-                  ),
-                CircleAvatar(
-                  radius: 46,
-                  backgroundColor: const Color(0xFF131127),
-                  backgroundImage: AssetImage('assets/avatars/${profile.avatar}.png'),
-                ),
-              ],
-            ),
+            FramedAvatar(avatar: profile.avatar, border: profile.selectedBorder, size: 130),
             const SizedBox(height: 16),
             Text(profile.username, style: const TextStyle(color: Colors.white, fontSize: 24, fontWeight: FontWeight.bold)),
             const SizedBox(height: 8),

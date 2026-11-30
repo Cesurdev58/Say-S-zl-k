@@ -946,8 +946,9 @@ class UserService {
     String? oldUid = oldFirebaseUser?.uid;
 
     if (isLoginMode) {
-      _deviceConflictSub?.cancel();
+      // Önce giriş: şifre yanlışsa mevcut oturum ve çoklu cihaz dinleyicisi bozulmadan kalır.
       await FirebaseAuth.instance.signInWithEmailAndPassword(email: email, password: password);
+      _deviceConflictSub?.cancel();
       if (isOldAnon && oldUid != null && oldUid != FirebaseAuth.instance.currentUser?.uid) {
         await FirebaseFirestore.instance
             .collection('users')
@@ -964,14 +965,14 @@ class UserService {
         AuthCredential credential = EmailAuthProvider.credential(email: email, password: password);
         await oldFirebaseUser.linkWithCredential(credential);
       } else {
-        if (oldFirebaseUser != null && !isOldAnon) {
-          _deviceConflictSub?.cancel();
-          await FirebaseAuth.instance.signOut();
-          await _clearAllLocalData();
-          _currentUser = null;
-          _loadingFuture = null;
-        }
+        // Önce yeni hesabı oluştur (başarılı olursa oturum otomatik yeni hesaba geçer).
+        // Eskiden önce çıkış yapılıp yerel veri siliniyordu; e-posta zaten kayıtlıysa
+        // kullanıcı hem oturumsuz hem verisiz kalıyordu.
         await FirebaseAuth.instance.createUserWithEmailAndPassword(email: email, password: password);
+        _deviceConflictSub?.cancel();
+        await _clearAllLocalData();
+        _currentUser = null;
+        _loadingFuture = null;
       }
 
       if (_currentUser == null) {

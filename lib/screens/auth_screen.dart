@@ -3,11 +3,15 @@ import 'package:flutter/material.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import '../services/audio_service.dart';
 import '../services/user_service.dart';
+import '../utils/email_utils.dart';
 
 class AuthScreen extends StatefulWidget {
   final VoidCallback onProfileUpdated;
 
-  const AuthScreen({super.key, required this.onProfileUpdated});
+  /// true: ekran doğrudan "e-posta onayı bekleniyor" modunda açılır (açılıştaki zorunlu doğrulama).
+  final bool startInVerification;
+
+  const AuthScreen({super.key, required this.onProfileUpdated, this.startInVerification = false});
 
   @override
   State<AuthScreen> createState() => _AuthScreenState();
@@ -19,7 +23,7 @@ class _AuthScreenState extends State<AuthScreen> {
 
   bool _isLoading = false;
   bool _isLoginMode = true;
-  bool _isVerificationPending = false;
+  late bool _isVerificationPending = widget.startInVerification;
 
   bool _isPasswordVisible = false;
 
@@ -30,6 +34,153 @@ class _AuthScreenState extends State<AuthScreen> {
 
   // YENİ: Kullanıcının e-postasını onaylayıp onaylamadığını arka planda otomatik kontrol eden zamanlayıcı
   Timer? _verificationCheckTimer;
+  bool _isFinished = false;
+
+  // Mail gönderimlerinde 60 sn bekleme: Firebase'in "too-many-requests" kilidine düşmeyi önler.
+  // static: ekran kapatılıp açılsa da sayaç sürer.
+  static const Duration _mailCooldown = Duration(seconds: 60);
+  static DateTime? _lastVerificationSentAt;
+  static DateTime? _lastResetSentAt;
+  Timer? _cooldownTicker;
+  bool _isSendingReset = false;
+
+  int _secondsLeft(DateTime? sentAt) {
+    if (sentAt == null) return 0;
+    final left = _mailCooldown - DateTime.now().difference(sentAt);
+    return left.isNegative ? 0 : left.inSeconds + 1;
+  }
+
+  void _startCooldownTicker() {
+    _cooldownTicker?.cancel();
+    _cooldownTicker = Timer.periodic(const Duration(seconds: 1), (t) {
+      if (!mounted) return t.cancel();
+      setState(() {});
+      if (_secondsLeft(_lastVerificationSentAt) == 0 && _secondsLeft(_lastResetSentAt) == 0) t.cancel();
+    });
+  }
+
+  void _snack(String text, Color color, {int seconds = 4}) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(SnackBar(content: Text(text), backgroundColor: color, duration: Duration(seconds: seconds)));
+  }
+
+  String _mailErrorMessage(String code) {
+    switch (code) {
+      case 'too-many-requests':
+        return 'Çok fazla istek gönderildi. Birkaç dakika bekleyip tekrar dene.';
+      case 'invalid-email':
+        return 'E-posta adresi geçersiz. Yazımını kontrol et.';
+      case 'user-not-found':
+        return 'Bu e-postayla kayıtlı hesap bulunamadı. Adresi kontrol et ya da "YENİ KAYIT" sekmesini kullan.';
+      case 'user-disabled':
+        return 'Bu hesap devre dışı bırakılmış. Destek ile iletişime geç.';
+      case 'network-request-failed':
+        return 'İnternet bağlantını kontrol edip tekrar dene.';
+      default:
+        return 'E-posta gönderilemedi, lütfen tekrar dene. ($code)';
+    }
+  }
+
+  /// Doğrulama maili gönderir. [silent] true ise yalnız hata/başarı mesajı göstermez
+  /// (doğrulama ekranı zaten "mail gönderildi" diyor).
+  Future<void> _sendVerificationMail({bool silent = false}) async {
+    final user = FirebaseAuth.instance.currentUser;
+    if (user == null) return;
+    final wait = _secondsLeft(_lastVerificationSentAt);
+    if (wait > 0) {
+      if (!silent) _snack('Mail az önce gönderildi. Yeni mail için $wait sn bekle.', Colors.orange);
+      return;
+    }
+    try {
+      await user.sendEmailVerification();
+      _lastVerificationSentAt = DateTime.now();
+      _startCooldownTicker();
+      if (!silent) _snack('Doğrulama e-postası ${user.email ?? ''} adresine gönderildi. Spam klasörüne de bak.', Colors.green);
+    } on FirebaseAuthException catch (e) {
+      if (e.code == 'too-many-requests') {
+        _lastVerificationSentAt = DateTime.now();
+        _startCooldownTicker();
+      }
+      if (!silent) _snack(_mailErrorMessage(e.code), Colors.orange);
+    } catch (_) {
+      if (!silent) _snack('E-posta gönderilemedi. İnternet bağlantını kontrol et.', Colors.orange);
+    }
+  }
+
+  void _enterVerificationPending() {
+    if (!mounted) return;
+    setState(() {
+      _isLoading = false;
+      _isVerificationPending = true;
+    });
+    _startAutoVerificationCheck();
+    if (_secondsLeft(_lastVerificationSentAt) > 0) _startCooldownTicker();
+  }
+
+  /// E-posta doğrulandıysa kimlik jetonunu yeniler (Firestore kuralları email_verified'ı
+  /// eski jetondan okumasın) ve oyuna geçer.
+  Future<bool> _completeIfVerified(String message) async {
+    try {
+      await FirebaseAuth.instance.currentUser?.reload();
+    } catch (_) {}
+    final user = FirebaseAuth.instance.currentUser;
+    if (user == null || !user.emailVerified) return false;
+    try {
+      await user.getIdToken(true);
+    } catch (_) {}
+    _finishAuth(message);
+    return true;
+  }
+
+  Future<void> _sendPasswordReset() async {
+    final email = _getFormattedEmail();
+    if (email.isEmpty) {
+      _snack('Şifreni sıfırlamak için önce yukarıya e-posta adresini yaz.', Colors.orange);
+      return;
+    }
+    if (!EmailUtils.isValid(email)) {
+      _snack('Geçerli bir e-posta adresi yaz (Örn: isim@gmail.com).', Colors.orange);
+      return;
+    }
+    final wait = _secondsLeft(_lastResetSentAt);
+    if (wait > 0) {
+      _snack('Sıfırlama bağlantısı az önce gönderildi. Yeni istek için $wait sn bekle.', Colors.orange);
+      return;
+    }
+    setState(() => _isSendingReset = true);
+    try {
+      await FirebaseAuth.instance.sendPasswordResetEmail(email: email);
+      _lastResetSentAt = DateTime.now();
+      _startCooldownTicker();
+      _snack(
+        '$email adresine kayıtlı bir hesap varsa sıfırlama bağlantısı gönderildi. '
+        'Spam klasörüne de bak. Yeni şifreni belirledikten sonra buradan giriş yapabilirsin.',
+        Colors.green,
+        seconds: 7,
+      );
+    } on FirebaseAuthException catch (e) {
+      _snack(_mailErrorMessage(e.code), Colors.redAccent);
+    } catch (_) {
+      _snack('Bağlantı gönderilemedi. İnternet bağlantını kontrol et.', Colors.redAccent);
+    } finally {
+      if (mounted) setState(() => _isSendingReset = false);
+    }
+  }
+
+  /// Başarılı giriş/kayıt/doğrulama sonrası TEK çıkış noktası.
+  /// Uygulamayı açılış ekranından yeniden başlatır; açılış ekranı profili yükleyip ana menüye geçer.
+  /// (Önceden kayıt/doğrulama sonrası bu ekran kapanmıyor, ayarlardan gelindiğinde kullanıcı
+  /// doğrulama ekranında yükleniyor animasyonunda takılı kalıyordu.)
+  void _finishAuth(String message) {
+    if (_isFinished || !mounted) return;
+    _isFinished = true;
+    _verificationCheckTimer?.cancel();
+    final messenger = ScaffoldMessenger.of(context);
+    Navigator.of(context).pushNamedAndRemoveUntil('/', (route) => false);
+    messenger.showSnackBar(SnackBar(content: Text(message), backgroundColor: Colors.green));
+  }
 
   @override
   void initState() {
@@ -40,6 +191,7 @@ class _AuthScreenState extends State<AuthScreen> {
   @override
   void dispose() {
     _verificationCheckTimer?.cancel();
+    _cooldownTicker?.cancel();
     _emailController.dispose();
     _passwordController.dispose();
     super.dispose();
@@ -51,10 +203,7 @@ class _AuthScreenState extends State<AuthScreen> {
       await user.reload().catchError((e) {});
       final updatedUser = FirebaseAuth.instance.currentUser;
       if (updatedUser != null && !updatedUser.emailVerified && mounted) {
-        setState(() {
-          _isVerificationPending = true;
-        });
-        _startAutoVerificationCheck();
+        _enterVerificationPending();
       }
     }
   }
@@ -67,22 +216,9 @@ class _AuthScreenState extends State<AuthScreen> {
         timer.cancel();
         return;
       }
-      try {
-        await FirebaseAuth.instance.currentUser?.reload();
-        final user = FirebaseAuth.instance.currentUser;
-        if (user != null && user.emailVerified) {
-          timer.cancel();
-          if (mounted) {
-            ScaffoldMessenger.of(context).showSnackBar(
-              const SnackBar(
-                content: Text('E-posta doğrulandı! Oyuna yönlendiriliyorsunuz...'),
-                backgroundColor: Colors.green,
-              ),
-            );
-            widget.onProfileUpdated();
-          }
-        }
-      } catch (e) {}
+      if (await _completeIfVerified('E-posta doğrulandı! Oyuna yönlendiriliyorsunuz...')) {
+        timer.cancel();
+      }
     });
   }
 
@@ -97,24 +233,28 @@ class _AuthScreenState extends State<AuthScreen> {
 
   bool get _isPasswordValid => _hasMinLength && _hasUpperLower && _hasNumber && _hasSymbol;
 
-  String _getFormattedEmail() {
-    return _emailController.text.trim().toLowerCase().replaceAll(' ', '');
-  }
+  String _getFormattedEmail() => EmailUtils.normalize(_emailController.text);
 
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
+    // Doğrulama bekleniyorken geri dönüş kapalı: tek çıkış yolu doğrulamak ya da "İptal Et".
+    return PopScope(
+      canPop: !_isVerificationPending,
+      child: Scaffold(
       backgroundColor: const Color(0xFF131127),
       appBar: AppBar(
         backgroundColor: Colors.transparent,
         elevation: 0,
-        leading: IconButton(
-          icon: const Icon(Icons.arrow_back_ios_new, color: Colors.white),
-          onPressed: () {
-            AudioService.instance.playClick();
-            Navigator.pop(context);
-          },
-        ),
+        automaticallyImplyLeading: false,
+        leading: _isVerificationPending
+            ? null
+            : IconButton(
+                icon: const Icon(Icons.arrow_back_ios_new, color: Colors.white),
+                onPressed: () {
+                  AudioService.instance.playClick();
+                  Navigator.pop(context);
+                },
+              ),
         title: const Text('Hesap Güvenliği', style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 18)),
         centerTitle: true,
       ),
@@ -125,6 +265,7 @@ class _AuthScreenState extends State<AuthScreen> {
           child: _isVerificationPending ? _buildVerificationUI() : _buildAuthUI(),
         ),
       ),
+    ),
     );
   }
 
@@ -137,8 +278,21 @@ class _AuthScreenState extends State<AuthScreen> {
         const Text('E-posta Onayı Bekleniyor', style: TextStyle(color: Colors.white, fontSize: 24, fontWeight: FontWeight.bold)),
         const SizedBox(height: 16),
         const Text(
-          'Hesabınız bağlandı ancak güvenliğiniz için e-postanızı doğrulamanız gerekiyor. Lütfen gelen kutunuzu (ve Spam klasörünü) kontrol edip onay linkine tıklayın.\n\nLinke tıkladığınızda bu ekran otomatik olarak geçecektir.',
+          'Güvenliğin için e-postanı doğrulaman gerekiyor. Doğrulama bağlantısını şu adrese gönderdik:',
           style: TextStyle(color: Colors.white70, fontSize: 15, height: 1.5),
+          textAlign: TextAlign.center,
+        ),
+        const SizedBox(height: 8),
+        Text(
+          FirebaseAuth.instance.currentUser?.email ?? '',
+          style: const TextStyle(color: Colors.orangeAccent, fontSize: 16, fontWeight: FontWeight.bold),
+          textAlign: TextAlign.center,
+        ),
+        const SizedBox(height: 12),
+        const Text(
+          'Gelen kutunu, Spam ve Promosyonlar klasörlerini kontrol edip bağlantıya tıkla. '
+          'Tıkladığında bu ekran kendiliğinden geçer.\n\nAdres yanlışsa aşağıdan "İptal Et" ile çıkıp doğru adresle tekrar dene.',
+          style: TextStyle(color: Colors.white54, fontSize: 13, height: 1.5),
           textAlign: TextAlign.center,
         ),
         const SizedBox(height: 40),
@@ -154,57 +308,26 @@ class _AuthScreenState extends State<AuthScreen> {
                   ),
                   onPressed: () async {
                     setState(() => _isLoading = true);
-                    try {
-                      await FirebaseAuth.instance.currentUser?.reload();
-                    } catch (e) {}
-                    final user = FirebaseAuth.instance.currentUser;
-
-                    if (user != null && user.emailVerified) {
-                      _verificationCheckTimer?.cancel();
-                      if (mounted) {
-                        ScaffoldMessenger.of(context).showSnackBar(
-                          const SnackBar(
-                            content: Text('E-posta başarıyla doğrulandı! Hesabınız tamamen güvende.'),
-                            backgroundColor: Colors.green,
-                          ),
-                        );
-                        widget.onProfileUpdated();
-                      }
-                    } else {
-                      if (mounted) {
-                        setState(() => _isLoading = false);
-                        ScaffoldMessenger.of(context).showSnackBar(
-                          const SnackBar(
-                            content: Text('Henüz onaylanmamış. Lütfen maildeki linke tıkladığınızdan emin olun.'),
-                            backgroundColor: Colors.redAccent,
-                          ),
-                        );
-                      }
+                    final ok = await _completeIfVerified('E-posta başarıyla doğrulandı! Hesabınız tamamen güvende.');
+                    if (!ok && mounted) {
+                      setState(() => _isLoading = false);
+                      _snack('Henüz onaylanmamış. Maildeki bağlantıya tıkladıktan sonra tekrar dene.', Colors.redAccent);
                     }
                   },
                   child: const Text('Onayladım, Devam Et', style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 16)),
                 ),
               ),
         const SizedBox(height: 16),
-        TextButton(
-          onPressed: () async {
-            try {
-              await FirebaseAuth.instance.currentUser?.sendEmailVerification();
-              if (mounted) {
-                ScaffoldMessenger.of(context).showSnackBar(
-                  const SnackBar(content: Text('Doğrulama e-postası tekrar gönderildi!'), backgroundColor: Colors.green),
-                );
-              }
-            } catch (e) {
-              if (mounted) {
-                ScaffoldMessenger.of(context).showSnackBar(
-                  const SnackBar(content: Text('Lütfen tekrar göndermeden önce biraz bekleyin.'), backgroundColor: Colors.orange),
-                );
-              }
-            }
-          },
-          child: const Text('Mail Gelmedi Mi? Tekrar Gönder', style: TextStyle(color: Colors.white54, fontWeight: FontWeight.bold)),
-        ),
+        Builder(builder: (_) {
+          final wait = _secondsLeft(_lastVerificationSentAt);
+          return TextButton(
+            onPressed: wait > 0 ? null : () => _sendVerificationMail(),
+            child: Text(
+              wait > 0 ? 'Tekrar göndermek için $wait sn' : 'Mail Gelmedi Mi? Tekrar Gönder',
+              style: TextStyle(color: wait > 0 ? Colors.white30 : Colors.white70, fontWeight: FontWeight.bold),
+            ),
+          );
+        }),
         const Divider(color: Colors.white12, height: 40),
         TextButton(
           onPressed: () async {
@@ -212,9 +335,10 @@ class _AuthScreenState extends State<AuthScreen> {
             setState(() => _isLoading = true);
             await UserService.instance.forceSignOutAndMakeAnon();
             if (mounted) {
+              final messenger = ScaffoldMessenger.of(context);
               Navigator.of(context).pushNamedAndRemoveUntil('/', (route) => false);
-              ScaffoldMessenger.of(context).showSnackBar(
-                const SnackBar(content: Text('Giriş iptal edildi, yeni hesaba geçildi.'), backgroundColor: Colors.orange),
+              messenger.showSnackBar(
+                const SnackBar(content: Text('Giriş iptal edildi. İstediğin zaman tekrar giriş yapabilirsin.'), backgroundColor: Colors.orange),
               );
             }
           },
@@ -308,6 +432,12 @@ class _AuthScreenState extends State<AuthScreen> {
           controller: _emailController,
           style: const TextStyle(color: Colors.white),
           keyboardType: TextInputType.emailAddress,
+          autocorrect: false,
+          enableSuggestions: false,
+          textCapitalization: TextCapitalization.none,
+          textInputAction: TextInputAction.next,
+          autofillHints: const [AutofillHints.email],
+          onChanged: (_) => setState(() {}),
           decoration: InputDecoration(
             hintText: 'E-posta Adresi',
             hintStyle: TextStyle(color: Colors.white.withOpacity(0.3)),
@@ -317,11 +447,31 @@ class _AuthScreenState extends State<AuthScreen> {
             prefixIcon: const Icon(Icons.email_rounded, color: Colors.white54),
           ),
         ),
+        Builder(builder: (_) {
+          final suggestion = EmailUtils.suggest(_getFormattedEmail());
+          if (suggestion == null) return const SizedBox.shrink();
+          return Align(
+            alignment: Alignment.centerLeft,
+            child: TextButton.icon(
+              onPressed: () => setState(() => _emailController.text = suggestion),
+              icon: const Icon(Icons.auto_fix_high_rounded, color: Colors.amber, size: 18),
+              label: Text('$suggestion mi demek istedin? Düzelt',
+                  style: const TextStyle(color: Colors.amber, fontWeight: FontWeight.bold)),
+            ),
+          );
+        }),
         const SizedBox(height: 16),
         TextField(
           controller: _passwordController,
           style: const TextStyle(color: Colors.white),
           obscureText: !_isPasswordVisible,
+          autocorrect: false,
+          enableSuggestions: false,
+          textInputAction: TextInputAction.done,
+          autofillHints: [_isLoginMode ? AutofillHints.password : AutofillHints.newPassword],
+          onSubmitted: (_) {
+            if (!_isLoading) _submitAuth();
+          },
           onChanged: (val) {
             if (!_isLoginMode) _checkPasswordStrength(val);
           },
@@ -349,37 +499,15 @@ class _AuthScreenState extends State<AuthScreen> {
           Align(
             alignment: Alignment.centerRight,
             child: TextButton(
-              onPressed: () {
-                final email = _getFormattedEmail();
-
-                if (email.isEmpty) {
-                  ScaffoldMessenger.of(context).showSnackBar(
-                    const SnackBar(content: Text('Şifrenizi sıfırlamak için yukarıya e-posta adresinizi yazın.'), backgroundColor: Colors.orange),
-                  );
-                  return;
-                }
-                if (!email.contains('@')) {
-                  ScaffoldMessenger.of(context).showSnackBar(
-                    const SnackBar(content: Text('E-posta adresinde "@" işareti eksik! (Örn: isim@gmail.com)'), backgroundColor: Colors.orange),
-                  );
-                  return;
-                }
-
-                FirebaseAuth.instance.sendPasswordResetEmail(email: email).then((_) {
-                  if (mounted) {
-                    ScaffoldMessenger.of(context).showSnackBar(
-                      const SnackBar(content: Text('Sıfırlama bağlantısı e-postanıza gönderildi! Lütfen kontrol edin.'), backgroundColor: Colors.green),
-                    );
-                  }
-                }).catchError((e) {
-                  if (mounted) {
-                    ScaffoldMessenger.of(context).showSnackBar(
-                      const SnackBar(content: Text('E-posta adresi sistemde bulunamadı veya geçersiz.'), backgroundColor: Colors.redAccent),
-                    );
-                  }
-                });
-              },
-              child: const Text('Şifremi Unuttum?', style: TextStyle(color: Colors.white54, fontWeight: FontWeight.bold)),
+              onPressed: _isSendingReset || _secondsLeft(_lastResetSentAt) > 0 ? null : _sendPasswordReset,
+              child: Text(
+                _isSendingReset
+                    ? 'Gönderiliyor...'
+                    : (_secondsLeft(_lastResetSentAt) > 0
+                        ? 'Bağlantı gönderildi (${_secondsLeft(_lastResetSentAt)} sn)'
+                        : 'Şifremi Unuttum?'),
+                style: const TextStyle(color: Colors.white54, fontWeight: FontWeight.bold),
+              ),
             ),
           ),
         if (!_isLoginMode) ...[
@@ -451,7 +579,7 @@ class _AuthScreenState extends State<AuthScreen> {
     final email = _getFormattedEmail();
     final password = _passwordController.text.trim();
 
-    if (email.isEmpty || !email.contains('@') || !email.contains('.')) {
+    if (!EmailUtils.isValid(email)) {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(content: Text('Lütfen geçerli bir e-posta adresi girin (Örn: isim@gmail.com).'), backgroundColor: Colors.orange),
       );
@@ -483,57 +611,27 @@ class _AuthScreenState extends State<AuthScreen> {
 
         final user = FirebaseAuth.instance.currentUser;
         if (user != null && !user.emailVerified) {
-          try {
-            await user.sendEmailVerification();
-          } catch (e) {
-            debugPrint("Doğrulama maili gönderme uyarısı: $e");
-          }
-          if (mounted) {
-            setState(() {
-              _isLoading = false;
-              _isVerificationPending = true;
-            });
-            _startAutoVerificationCheck();
-          }
+          // Eski/doğrulanmamış hesap: doğrulama ekranı açılır. Mail yalnız bekleme süresi dolmuşsa
+          // otomatik gider; her girişte yeni mail atmak "too-many-requests" kilidine düşürüyordu.
+          await _sendVerificationMail(silent: true);
+          _enterVerificationPending();
           return;
         }
-
-        if (mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            const SnackBar(content: Text('Giriş başarılı! Profiliniz yükleniyor...'), backgroundColor: Colors.green),
-          );
-          Navigator.of(context).pushNamedAndRemoveUntil('/', (Route<dynamic> route) => false);
-        }
+        _finishAuth('Giriş başarılı! Profiliniz yükleniyor...');
       } else {
         await UserService.instance.linkOrLoginAccount(email, password, false);
 
         final user = FirebaseAuth.instance.currentUser;
         if (user != null && !user.emailVerified) {
-          try {
-            await user.sendEmailVerification();
-          } catch (e) {
-            debugPrint("Doğrulama maili gönderme uyarısı: $e");
-          }
-          if (mounted) {
-            setState(() {
-              _isLoading = false;
-              _isVerificationPending = true;
-            });
-            _startAutoVerificationCheck();
-          }
+          await _sendVerificationMail(silent: true);
+          _enterVerificationPending();
           return;
         }
-
-        if (mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            const SnackBar(content: Text('Hesap başarıyla oluşturuldu ve bağlandı!'), backgroundColor: Colors.green),
-          );
-          widget.onProfileUpdated();
-        }
+        _finishAuth('Hesap başarıyla oluşturuldu ve bağlandı!');
       }
     } on FirebaseAuthException catch (e) {
       if (mounted) setState(() => _isLoading = false);
-      String errorMsg = 'İşlem başarısız (${e.code}).';
+      String errorMsg = 'Bir sorun oluştu, lütfen tekrar deneyin. (${e.code})';
 
       if (e.code == 'email-already-in-use' || e.code == 'credential-already-in-use') {
         errorMsg = 'Bu e-posta zaten kayıtlı. Lütfen "GİRİŞ YAP" sekmesinden giriş yapın.';
@@ -542,11 +640,17 @@ class _AuthScreenState extends State<AuthScreen> {
       } else if (e.code == 'weak-password') {
         errorMsg = 'Şifre çok zayıf. Lütfen daha güçlü bir şifre seçin.';
       } else if (e.code == 'user-not-found' || e.code == 'invalid-credential' || e.code == 'wrong-password') {
-        errorMsg = 'Şifre veya e-posta hatalı! Bilgilerinizi kontrol edin.';
+        errorMsg = 'E-posta veya şifre hatalı. Şifreni hatırlamıyorsan "Şifremi Unuttum?" ile sıfırlayabilirsin.';
+      } else if (e.code == 'user-disabled') {
+        errorMsg = 'Bu hesap devre dışı bırakılmış. Destek ile iletişime geç.';
       } else if (e.code == 'missing-email') {
         errorMsg = 'E-posta alanı boş bırakılamaz.';
       } else if (e.code == 'too-many-requests') {
         errorMsg = 'Çok fazla deneme yapıldı. Lütfen biraz bekleyip tekrar deneyin.';
+      } else if (e.code == 'provider-already-linked') {
+        errorMsg = 'Bu cihazdaki profil zaten bir e-postaya bağlı. "GİRİŞ YAP" sekmesini kullanın.';
+      } else if (e.code == 'operation-not-allowed') {
+        errorMsg = 'E-posta ile kayıt şu anda kapalı. Lütfen daha sonra tekrar deneyin.';
       } else if (e.code == 'network-request-failed') {
         errorMsg = 'İnternet bağlantınızı kontrol edip tekrar deneyin.';
       }
