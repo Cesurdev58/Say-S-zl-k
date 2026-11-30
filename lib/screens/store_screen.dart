@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import '../models/user_profile.dart';
 import '../services/user_service.dart';
 import '../services/audio_service.dart';
+import '../widgets/framed_avatar.dart';
 import '../services/ad_service.dart';
 
 class StoreScreen extends StatefulWidget {
@@ -500,22 +501,7 @@ class _StoreScreenState extends State<StoreScreen> {
           return Padding(
             padding: const EdgeInsets.only(bottom: 16),
             child: _buildStoreCard(
-              iconWidget: Stack(
-                alignment: Alignment.center,
-                children: [
-                  CircleAvatar(
-                    radius: 26,
-                    backgroundColor: const Color(0xFF131127),
-                    backgroundImage: AssetImage('assets/avatars/${_profile!.avatar}.png'),
-                  ),
-                  Image.asset(
-                    'assets/borders/${item['id']}.png',
-                    width: 70,
-                    height: 70,
-                    fit: BoxFit.contain,
-                  ),
-                ],
-              ),
+              iconWidget: FramedAvatar(avatar: _profile!.avatar, border: item['id'].toString(), size: 72),
               title: item['name'],
               price: item['price'],
               isOwned: isOwned,

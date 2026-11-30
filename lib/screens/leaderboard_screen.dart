@@ -4,6 +4,7 @@ import 'package:firebase_auth/firebase_auth.dart';
 import '../services/audio_service.dart';
 import '../services/user_service.dart'; 
 import '../models/user_profile.dart'; 
+import '../widgets/framed_avatar.dart';
 import '../screens/statistics_screen.dart';
 
 class LeaderboardScreen extends StatefulWidget {
@@ -129,18 +130,7 @@ class _LeaderboardScreenState extends State<LeaderboardScreen> {
                               : Text('#${index + 1}', style: const TextStyle(color: Colors.white54, fontSize: 16, fontWeight: FontWeight.bold)),
                         ),
                       ),
-                      Stack(
-                        alignment: Alignment.center,
-                        children: [
-                          if (border != 'none')
-                            Image.asset('assets/borders/$border.png', width: 58, height: 58, fit: BoxFit.contain),
-                          CircleAvatar(
-                            radius: 22,
-                            backgroundColor: const Color(0xFF131127),
-                            backgroundImage: AssetImage('assets/avatars/$avatar.png'),
-                          ),
-                        ],
-                      ),
+                      FramedAvatar(avatar: avatar, border: border, size: 58),
                       const SizedBox(width: 16),
                       Expanded(
                         child: Column(

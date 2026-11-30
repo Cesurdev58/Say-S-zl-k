@@ -375,15 +375,12 @@ class _SettingsSheetState extends State<_SettingsSheet> {
                         return; 
                       }
 
-                      Navigator.pop(context); 
-                      Navigator.push( 
-                        context,
-                        MaterialPageRoute(builder: (_) => AuthScreen(
-                          onProfileUpdated: () {
-                            widget.onProfileUpdated();
-                            _loadSettings();
-                          }
-                        )),
+                      // Navigator'ı alt sayfa kapanmadan önce al: kapandıktan sonra bu context geçersizleşir.
+                      final navigator = Navigator.of(context);
+                      final onUpdated = widget.onProfileUpdated;
+                      navigator.pop();
+                      navigator.push(
+                        MaterialPageRoute(builder: (_) => AuthScreen(onProfileUpdated: onUpdated)),
                       );
                     },
                     child: Container(

@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import '../models/user_profile.dart';
 import '../screens/statistics_screen.dart';
 import '../screens/rank_road_screen.dart'; 
+import 'framed_avatar.dart';
 import '../services/user_service.dart';
 
 class ProfileCard extends StatefulWidget {
@@ -190,22 +191,10 @@ class _ProfileCardState extends State<ProfileCard> {
                   child: Stack(
                     alignment: Alignment.bottomRight,
                     children: [
-                      Stack(
-                        alignment: Alignment.center,
-                        children: [
-                          if (widget.profile.selectedBorder != 'none')
-                            Image.asset(
-                              'assets/borders/${widget.profile.selectedBorder}.png',
-                              width: 90, 
-                              height: 90,
-                              fit: BoxFit.contain,
-                            ),
-                          CircleAvatar(
-                            radius: 34,
-                            backgroundColor: const Color(0xFF131127),
-                            backgroundImage: AssetImage('assets/avatars/${widget.profile.avatar}.png'),
-                          ),
-                        ],
+                      FramedAvatar(
+                        avatar: widget.profile.avatar,
+                        border: widget.profile.selectedBorder,
+                        size: 90,
                       ),
                       Container(
                         padding: const EdgeInsets.all(4),

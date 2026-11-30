@@ -6,6 +6,8 @@ import '../services/word_service.dart';
 import '../services/audio_service.dart';
 import 'home_screen.dart';
 import 'auth_screen.dart';
+import 'update_required_screen.dart';
+import '../services/update_service.dart';
 
 class SplashScreen extends StatefulWidget {
   const SplashScreen({super.key});
@@ -31,11 +33,43 @@ class _SplashScreenState extends State<SplashScreen> {
     _updateProgress(0.3, "Sözlük veritabanı yükleniyor...");
     await WordService.instance.loadOfflineDictionary();
 
+    // 1.5 Aşama: Zorunlu güncelleme kontrolü (eski sürüm oyuna giremez)
+    _updateProgress(0.5, "Sürüm kontrol ediliyor...");
+    final requiredUpdate = await UpdateService.instance.checkForRequiredUpdate();
+    if (requiredUpdate != null) {
+      if (mounted) {
+        Navigator.pushReplacement(
+          context,
+          MaterialPageRoute(builder: (_) => UpdateRequiredScreen(info: requiredUpdate)),
+        );
+      }
+      return;
+    }
+
     // 2. Aşama: Oturum Kontrolü
     await Future.delayed(const Duration(milliseconds: 600));
     _updateProgress(0.7, "Oturum durumu kontrol ediliyor...");
 
-    final user = FirebaseAuth.instance.currentUser;
+    User? user = FirebaseAuth.instance.currentUser;
+
+    // ZORUNLU E-POSTA DOĞRULAMASI: e-postalı ama doğrulanmamış hesap oyuna giremez.
+    // (Önceden doğrulama ekranından geri tuşuyla ya da uygulamayı kapatıp açarak atlanabiliyordu.)
+    if (user != null && !user.isAnonymous && !user.emailVerified) {
+      try {
+        await user.reload().timeout(const Duration(seconds: 5));
+      } catch (_) {}
+      user = FirebaseAuth.instance.currentUser;
+      if (user != null && !user.isAnonymous && !user.emailVerified) {
+        _updateProgress(1.0, "E-posta doğrulaması bekleniyor...");
+        if (mounted) {
+          Navigator.pushReplacement(
+            context,
+            MaterialPageRoute(builder: (_) => AuthScreen(onProfileUpdated: () {}, startInVerification: true)),
+          );
+        }
+        return;
+      }
+    }
 
     if (user != null) {
       // ZATEN GİRİŞ YAPILMIŞ (Anonim veya Kayıtlı)
