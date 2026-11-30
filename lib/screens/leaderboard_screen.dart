@@ -7,6 +7,7 @@ import '../models/user_profile.dart';
 import '../widgets/framed_avatar.dart';
 import '../screens/statistics_screen.dart';
 import '../theme/app_colors.dart';
+import '../utils/leaderboard_filter.dart';
 import '../widgets/game_background.dart';
 
 class LeaderboardScreen extends StatefulWidget {
@@ -47,7 +48,8 @@ class _LeaderboardScreenState extends State<LeaderboardScreen> {
         stream: FirebaseFirestore.instance
             .collection('users')
             .orderBy('totalScore', descending: true) 
-            .limit(50) 
+            // Hayalet misafir profilleri süzüleceği için fazladan çekilir, sonra ilk 50 gösterilir.
+            .limit(80)
             .snapshots(),
         builder: (context, snapshot) {
           if (snapshot.connectionState == ConnectionState.waiting) {
@@ -58,7 +60,17 @@ class _LeaderboardScreenState extends State<LeaderboardScreen> {
             return const Center(child: Text('Henüz oyuncu yok.', style: TextStyle(color: Colors.white54)));
           }
 
-          final players = snapshot.data!.docs;
+          final players = snapshot.data!.docs
+              .where((d) => LeaderboardFilter.isListed(
+                    d.data() as Map<String, dynamic>,
+                    isMe: d.id == currentUserId,
+                  ))
+              .take(50)
+              .toList();
+
+          if (players.isEmpty) {
+            return const Center(child: Text('Henüz oyuncu yok.', style: TextStyle(color: Colors.white54)));
+          }
 
           return ListView.builder(
             padding: const EdgeInsets.all(20),

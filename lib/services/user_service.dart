@@ -232,6 +232,7 @@ class UserService {
             'lastActive': FieldValue.serverTimestamp(),
             'status': 'çevrimiçi',
             'activeDeviceId': _localDeviceId,
+            'isGuest': FirebaseAuth.instance.currentUser?.isAnonymous ?? true,
             'claimedQuests': _currentUser!.claimedQuests,
           }, SetOptions(merge: true));
         }
@@ -345,6 +346,8 @@ class UserService {
         'claimedQuests': _currentUser!.claimedQuests,
         'lastActive': FieldValue.serverTimestamp(),
         'status': 'çevrimiçi',
+        // Liderlik tablosu hayalet misafir profillerini bununla ayırır.
+        'isGuest': FirebaseAuth.instance.currentUser?.isAnonymous ?? true,
       };
 
       if (claimDeviceSession && _localDeviceId.isNotEmpty) {
